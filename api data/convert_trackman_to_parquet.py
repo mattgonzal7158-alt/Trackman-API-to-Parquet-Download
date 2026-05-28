@@ -14,6 +14,17 @@ BASE_COLUMNS = [
     "play_match_key",
     "ball_match_key",
 ]
+TRACKING_METADATA_COLUMNS = [
+    "session_id",
+    "source_endpoint",
+    "source_file",
+    "play_id",
+    "track_id",
+    "ball_match_key",
+    "trackStartTime",
+    "kind",
+    "version",
+]
 
 
 def clean_column_name(column_name):
@@ -145,6 +156,74 @@ def endpoint_to_frame(input_dir, endpoint):
     return pd.concat(frames, ignore_index=True, sort=False)
 
 
+def prepare_tracking_rows(balls, tracking_kind, prefix):
+    if "play_match_key" not in balls.columns or "kind" not in balls.columns:
+        return pd.DataFrame()
+
+    kind_mask = (
+        balls["kind"]
+        .astype("string")
+        .str.strip()
+        .str.lower()
+        .eq(tracking_kind)
+    )
+    tracking_rows = balls.loc[kind_mask].copy()
+    rename_map = {
+        column: f"{prefix}_{column}"
+        for column in TRACKING_METADATA_COLUMNS
+        if column in tracking_rows.columns and column != "play_match_key"
+    }
+    tracking_rows = tracking_rows.rename(columns=rename_map)
+
+    if "play_match_key" in tracking_rows.columns:
+        tracking_rows = tracking_rows.drop_duplicates(subset=["play_match_key"])
+
+    return tracking_rows
+
+
+def build_combined_trackman_events(plays, balls):
+    if plays.empty:
+        return plays.copy()
+
+    combined = plays.copy()
+
+    if "play_match_key" not in combined.columns or "play_match_key" not in balls.columns:
+        combined["has_pitch_tracking"] = False
+        combined["has_hit_tracking"] = False
+        combined["has_any_tracking"] = False
+        return combined
+
+    pitch_tracking = prepare_tracking_rows(balls, "pitch", "pitch_tracking")
+    hit_tracking = prepare_tracking_rows(balls, "hit", "hit_tracking")
+    pitch_tracking_keys = set(pitch_tracking["play_match_key"].dropna())
+    hit_tracking_keys = set(hit_tracking["play_match_key"].dropna())
+
+    if not pitch_tracking.empty:
+        combined = combined.merge(
+            pitch_tracking,
+            how="left",
+            on="play_match_key",
+        )
+
+    if not hit_tracking.empty:
+        combined = combined.merge(
+            hit_tracking,
+            how="left",
+            on="play_match_key",
+        )
+
+    combined["has_pitch_tracking"] = combined["play_match_key"].isin(
+        pitch_tracking_keys
+    )
+    combined["has_hit_tracking"] = combined["play_match_key"].isin(
+        hit_tracking_keys
+    )
+    combined["has_any_tracking"] = (
+        combined["has_pitch_tracking"] | combined["has_hit_tracking"]
+    )
+    return combined
+
+
 def write_parquet(frame, output_path):
     output_path.parent.mkdir(parents=True, exist_ok=True)
     frame.to_parquet(output_path, index=False, engine="pyarrow")
@@ -198,10 +277,15 @@ def main():
     plays = endpoint_to_frame(input_dir, "plays")
     balls = endpoint_to_frame(input_dir, "balls")
     ball_play_links = build_ball_play_links(balls)
+    combined_trackman_events = build_combined_trackman_events(plays, balls)
 
     write_parquet(plays, output_dir / "plays.parquet")
     write_parquet(balls, output_dir / "balls.parquet")
     write_parquet(ball_play_links, output_dir / "ball_play_links.parquet")
+    write_parquet(
+        combined_trackman_events,
+        output_dir / "trackman_events_raw.parquet",
+    )
 
     print(f"Wrote {len(plays):,} play rows to {output_dir / 'plays.parquet'}")
     print(f"Wrote {len(balls):,} ball rows to {output_dir / 'balls.parquet'}")
@@ -210,7 +294,11 @@ def main():
         f"{len(ball_play_links):,} ball/play link rows to "
         f"{output_dir / 'ball_play_links.parquet'}"
     )
-    print("Use play_match_key to join balls back to plays later.")
+    print(
+        "Wrote "
+        f"{len(combined_trackman_events):,} combined play rows to "
+        f"{output_dir / 'trackman_events_raw.parquet'}"
+    )
 
 
 if __name__ == "__main__":

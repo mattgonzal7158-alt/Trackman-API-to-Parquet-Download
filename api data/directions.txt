@@ -1,0 +1,48 @@
+TrackMan Data Workflow
+
+1. API key setup
+- Open the TrackMan Swagger page:
+  https://dataapi.trackmanbaseball.com/swagger/index.html
+- Make sure you have your API key ready.
+- In Swagger, use the Authorize button and paste your key so requests can run successfully.
+
+2. Choose your date range
+- In the notebook or request workflow, set the start and end dates you want.
+- Keep each pull to 28 days or less.
+- If you need more than 28 days, run multiple pulls and stitch them together afterward.
+
+3. Download the raw JSON data
+- Run the data collection process so the raw files are written into:
+  trackman_data/plays
+  trackman_data/balls
+- Do not edit the raw JSON files manually unless absolutely necessary.
+- Treat the JSON as the raw source of truth.
+
+4. Convert the raw JSON into parquet
+- Run:
+  python convert_trackman_to_parquet.py
+- This creates raw parquet outputs in:
+  trackman_data/parquet
+- The main combined raw file is:
+  trackman_data/parquet/trackman_events_raw.parquet
+
+5. Clean and normalize the parquet data
+- Run:
+  python clean_trackman_parquet.py
+- This creates cleaned outputs in:
+  trackman_data/parquet_clean
+- The main app-ready file is:
+  trackman_data/parquet_clean/trackman_events_clean.parquet
+
+6. Use the clean parquet in apps
+- Preferred scouting-app input:
+  trackman_data/parquet_clean/trackman_events_clean.parquet
+- This file is the best handoff because it combines play context with pitch and hit tracking, then cleans inconsistent values like:
+  ChangeUp vs Changeup
+  Undefined / missing context
+  normalized pitch calls and result labels
+
+Notes
+- Run convert first, then clean.
+- Keep the raw JSON files unchanged so you can always reprocess from source later.
+- If something looks off in the final parquet, fix the pipeline logic in the Python scripts rather than hand-editing the raw JSON.
